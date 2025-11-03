@@ -133,7 +133,7 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
                 if current_segment.messages:
                     segments.append(current_segment)
                 current_segment = ChatHistory()
-                current_trigger = msg
+                # current_trigger = msg  # Unused variable
                 current_segment.add_message(msg)
                 current_orchestrator = None
 

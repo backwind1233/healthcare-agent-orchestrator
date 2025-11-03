@@ -128,7 +128,7 @@ def chats_routes(app_context: AppContext):
             # Try to read existing chat context or create a new one if it doesn't exist
             try:
                 chat_context = await data_access.chat_context_accessor.read(chat_id)
-            except:
+            except Exception:
                 # If the chat doesn't exist, create a new one
                 chat_context = await data_access.chat_context_accessor.create_new(chat_id)
 
@@ -156,8 +156,6 @@ def chats_routes(app_context: AppContext):
             # Check if the agent is the facilitator
             if target_agent.name == facilitator:
                 target_agent = None  # Force facilitator mode when target is the facilitator
-
-            response_sent = False
 
             # Get responses from the target agent
             async for response in chat.invoke(agent=target_agent):
@@ -195,7 +193,7 @@ def chats_routes(app_context: AppContext):
                 # Try to send error message to client
                 await websocket.send_json({"error": str(e)})
                 await websocket.send_json({"type": "done"})
-            except:
+            except Exception:
                 pass
 
     return router

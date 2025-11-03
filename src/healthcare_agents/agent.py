@@ -4,7 +4,7 @@
 import logging
 import os
 from collections.abc import AsyncIterable
-from typing import ClassVar, override, Any
+from typing import override, Any
 
 from azure.keyvault.secrets.aio import SecretClient
 from agent_framework import BaseAgent, AgentThread, ChatMessage, Role, AgentRunResponse, AgentRunResponseUpdate

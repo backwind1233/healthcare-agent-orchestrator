@@ -75,7 +75,7 @@ class MagenticBot(ActivityHandler):
             blob_client = self.container_client.get_blob_client(blob_path)
             try:
                 await blob_client.delete_blob()
-            except:
+            except Exception:
                 logger.exception("Failed to delete user message blob.")
 
             blob_path_conversation = f"{turn_context.activity.conversation.id}/conversation_in_progress.txt"
@@ -83,7 +83,7 @@ class MagenticBot(ActivityHandler):
             blob_client = self.container_client.get_blob_client(blob_path_conversation)
             try:
                 await blob_client.delete_blob()
-            except:
+            except Exception:
                 logger.exception("Failed to delete conversation in progress blob.")
 
             await turn_context.send_activity("Conversation cleared!")
@@ -111,7 +111,7 @@ class MagenticBot(ActivityHandler):
         # Save chat context
         try:
             await chat_context_accessor.write(chat_ctx)
-        except:
+        except Exception:
             logger.exception("Failed to save chat context.")
 
     async def on_error(self, context: TurnContext, error: Exception):
@@ -121,7 +121,7 @@ class MagenticBot(ActivityHandler):
         else:
             # default exception handling
             logger.exception(f"Agent {self.name} encountered an error")
-            await context.send_activity(f"Orchestrator is working on solving your problems, please retype your request")
+            await context.send_activity("Orchestrator is working on solving your problems, please retype your request")
 
     async def user_message_provided(self, message: str, turn_context: TurnContext):
         blob_path = f"{turn_context.activity.conversation.id}/user_message.txt"

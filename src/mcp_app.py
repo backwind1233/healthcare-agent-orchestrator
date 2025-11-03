@@ -67,7 +67,7 @@ def create_fast_mcp_app(app_ctx: AppContext) -> Starlette:
             # Save chat context
             try:
                 await data_access.chat_context_accessor.write(chat_ctx)
-            except:
+            except Exception:
                 logger.exception("Failed to save chat context.")
 
             return responses

@@ -13,7 +13,7 @@ from botbuilder.schema import Activity, ActivityTypes
 from data_models.app_context import AppContext
 from data_models.chat_context import ChatContext
 from errors import NotAuthorizedError
-from group_chat import create_group_chat, GroupChatOrchestrator
+from group_chat import create_group_chat
 
 logger = logging.getLogger(__name__)
 
@@ -137,7 +137,7 @@ class AssistantBot(TeamsActivityHandler):
         # Save chat context
         try:
             await chat_context_accessor.write(chat_ctx)
-        except:
+        except Exception:
             logger.exception("Failed to save chat context.")
 
     async def on_error(self, context: TurnContext, error: Exception):
@@ -150,10 +150,10 @@ class AssistantBot(TeamsActivityHandler):
         else:
             # default exception handling
             logger.exception(f"Agent {self.name} encountered an error")
-            await context.send_activity(f"Orchestrator is working on solving your problems, please retype your request")
+            await context.send_activity("Orchestrator is working on solving your problems, please retype your request")
 
     async def process_chat(
-        self, chat: AgentGroupChat, chat_ctx: ChatContext, turn_context: TurnContext
+        self, chat: GroupChatOrchestrator, chat_ctx: ChatContext, turn_context: TurnContext
     ):
         # If the mentioned agent is a facilitator, proceed with group chat.
         # Otherwise, proceed with standalone chat using the mentioned agent.

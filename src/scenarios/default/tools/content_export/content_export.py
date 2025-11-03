@@ -178,38 +178,21 @@ class ContentExportPlugin:
         ]
 
     async def _get_clinical_summary(self, patient_timeline: PatientTimeline, max_entries: int = 6) -> list[str]:
-        chat_history = ChatHistory()
-
-        # Add instructions
-        chat_history.add_system_message(
-            "Create a clinical summary of a cancer patient for tumor board review. Summarize each entry in a concise manner, " +
-            f"highlighting key points. Limit the summary to {max_entries} entries.")
-
-        # Add patient history
+        # This method needs to be updated to use Agent Framework chat completion
+        logger.warning("_get_clinical_summary needs Agent Framework chat client implementation")
+        
+        # Return simplified summary without LLM call for now
         entries = [
             {
                 "date": entry.date or "Not provided",
                 "title": entry.title or "Untitled",
                 "description": entry.description or "No description available."
             }
-            for entry in patient_timeline.entries
+            for entry in patient_timeline.entries[:max_entries]
         ]
-        chat_history.add_system_message("You have access to the following patient history:\n" + json.dumps(entries))
-
-        # Generate timeline
-        # https://devblogs.microsoft.com/semantic-kernel/using-json-schema-for-structured-output-in-python-for-openai-models/
-        if model_supports_temperature():
-            temperature = 0.0
-            logger.info(f"Using temperature setting: {temperature}")
-        else:
-            temperature = None
-            logger.info("Model does not support temperature setting")
-        settings = AzureChatPromptExecutionSettings(temperature=temperature, response_format=ClinicalSummary)
-        chat_completion_service = self.kernel.get_service(service_id="default")
-        chat_resp = await chat_completion_service.get_chat_message_content(chat_history=chat_history, settings=settings)
-
-        clinical_summary = json.loads(chat_resp.content)
-        return clinical_summary.get("entries", [])
+        
+        # Return entries as formatted strings
+        return [f"{e['date']}: {e['title']} - {e['description']}" for e in entries]
 
     def _get_research_papers(self, doc: DocxTemplate, research_papers: dict) -> list[dict]:
         return [

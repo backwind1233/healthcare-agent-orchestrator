@@ -4,7 +4,7 @@
 import importlib
 import logging
 import os
-from typing import Any, Awaitable, Callable, Dict, List, Tuple, override
+from typing import Any, Awaitable, Callable, List, Tuple
 
 from pydantic import BaseModel
 from agent_framework import ChatAgent, ChatMessage, AgentThread, Role
@@ -15,7 +15,6 @@ from data_models.chat_context import ChatContext
 from data_models.plugin_configuration import PluginConfiguration
 from healthcare_agents import HealthcareAgent
 from healthcare_agents import config as healthcare_agent_config
-from utils.logging_http_client import create_logging_http_client
 from utils.model_utils import model_supports_temperature
 
 DEFAULT_MODEL_TEMP = 0

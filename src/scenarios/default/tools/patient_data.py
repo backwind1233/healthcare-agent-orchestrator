@@ -63,7 +63,7 @@ class PatientDataPlugin:
             })
             logger.info(f"Loaded patient data for {patient_id}: {response}")
             return response
-        except:
+        except Exception:
             # try to retrieve valid patients:
             patients = await self.data_access.clinical_note_accessor.get_patients()
             logger.exception(f"Error loading patient data for {patient_id}")

@@ -60,6 +60,7 @@ def create_plugin(plugin_config: PluginConfiguration):
     )
 
 
+class ClinicalTrialsPlugin:
     def __init__(self, chat_ctx: ChatContext, app_ctx: AppContext):
         self.root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         self.clinical_trial_url = "https://clinicaltrials.gov/api/v2/studies/"
@@ -76,21 +77,11 @@ def create_plugin(plugin_config: PluginConfiguration):
             histology (str): The histology information of the patient.
             staging (str): The staging information of the patient.
         """
-        chat_history = ChatHistory()
-        chat_history.add_system_message(CLINICAL_TRIALS_SEARCH_QUERY)
-        chat_history.add_user_message("Structured Patient Attributes: \ndata= " +
-                                      json.dumps({
-                                          'biomarkers': biomarkers,
-                                          'histology': histology,
-                                          'staging': staging,
-                                      }, indent=4))
+        # This method needs to be updated to use Agent Framework chat completion
+        # For now, return a placeholder until the chat client is properly initialized
+        logger.warning("generate_clinical_trial_search_criteria needs Agent Framework chat client implementation")
+        return f'"{staging}" AND "{histology}" AND (' + ' OR '.join(biomarkers) + ')'
 
-        chat_completion_response = await self.chat_completion_service.get_chat_message_content(
-            chat_history=chat_history, settings=AzureChatPromptExecutionSettings())
-        logger.info(f"Generated search query: {chat_completion_response}")
-        return str(chat_completion_response)
-
-    @kernel_function()
     async def search_clinical_trials(self, clinical_trials_query: str, age: str, biomarkers: list[str], histology: str, staging: str, ecog_performance_status: str, first_line_treatment: str, second_line_treatment: str) -> str:
         """
         Asynchronously searches for clinical trials based on patient data and returns a response for each trial, indicating Yes/No if the patient meets all eligibility criteria. Additionally provides an exaplanation as to why.
@@ -131,34 +122,27 @@ def create_plugin(plugin_config: PluginConfiguration):
 
         logger.info(f"Clinical trials found: {len(result["studies"])}")
 
+        # This method needs to be updated to use Agent Framework chat completion
+        # For now, return basic matching without LLM analysis
+        logger.warning("search_clinical_trials needs Agent Framework chat client implementation for LLM-based eligibility analysis")
+        
         chat_completion_responses = []
         for trial in result["studies"]:
-            chat_history = ChatHistory()
-            chat_history.add_system_message(PROMPT)
-            chat_history.add_system_message("Structured Patient Attributes: \ndata= " +
-                                            json.dumps(structured_patient_data, indent=4))
-            chat_history.add_system_message("Clinical Trial Eligibility Criteria:\n" +
-                                            json.dumps(trial, indent=4))
-
-            chat_completion_response = self.chat_completion_service.get_chat_message_content(
-                # We can't pass temperature here, because o3-mini doesn't support it. There are other settings we could customize here.
-                chat_history=chat_history, settings=AzureChatPromptExecutionSettings())
-            chat_completion_responses.append(chat_completion_response)
-
-        response_results = await asyncio.gather(*chat_completion_responses)
+            # Placeholder response without LLM call
+            eligibility_check = "Requires manual review - LLM analysis not yet implemented with Agent Framework"
+            chat_completion_responses.append(eligibility_check)
 
         trial_dict_results = {
             trial["protocolSection"]["identificationModule"]["nctId"]:
             {
-                "eligibility": str(response_result),
+                "eligibility": chat_completion_responses[idx],
                 "title": trial["protocolSection"]["identificationModule"]["briefTitle"]
             }
-            for trial, response_result in zip(result["studies"], response_results)
+            for idx, trial in enumerate(result["studies"])
         }
 
         return json.dumps(trial_dict_results, indent=4)
 
-    @kernel_function()
     async def display_more_information_about_a_trial(self, trial: str) -> str:
         """
         Fetches and displays more information about a specific clinical trial.
@@ -175,13 +159,9 @@ def create_plugin(plugin_config: PluginConfiguration):
                 resp.raise_for_status()
                 result = await resp.json()
 
-        chat_history = ChatHistory()
-        chat_history.add_system_message("Summarize the clinical trial information. Focus on relevant information for a oncologist or patient:\n" +
-                                        json.dumps(result, indent=4))
-
-        chat_completion_response = await self.chat_completion_service.get_chat_message_content(
-            # We can't pass temperature here, because o3-mini doesn't support it. There are other settings we could customize here.
-            chat_history=chat_history, settings=AzureChatPromptExecutionSettings())
+        # This method needs to be updated to use Agent Framework chat completion
+        logger.warning("display_more_information_about_a_trial needs Agent Framework chat client implementation")
+        chat_completion_response = json.dumps(result, indent=2)  # Return raw data for now
         self.chat_ctx.display_clinical_trials.append(
             self.clinical_trial_display + trial)
         return str(chat_completion_response)

@@ -16,6 +16,7 @@ def create_plugin(plugin_config: PluginConfiguration):
     return MedImageInsightPlugin(plugin_config)
 
 
+class MedImageInsightPlugin:
     def __init__(self, config: PluginConfiguration):
         self.azureml_token_provider = config.azureml_token_provider
         self.data_access = config.data_access
@@ -50,7 +51,7 @@ def create_plugin(plugin_config: PluginConfiguration):
         tf1 = result[1]["text_features"]
 
         if0 = result[0]["image_features"][0]
-        if1 = result[1]["image_features"][0]
+        # if1 = result[1]["image_features"][0]  # Unused variable
 
         iv = np.array(if0)
         tv0 = np.array(tf0)
