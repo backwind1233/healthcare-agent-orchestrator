@@ -7,14 +7,10 @@ import hashlib
 import logging
 import os
 from datetime import datetime
-from typing import Protocol
+from typing import List, Protocol
 
-from semantic_kernel.connectors.ai.open_ai.prompt_execution_settings.azure_chat_prompt_execution_settings import \
-    AzureChatPromptExecutionSettings
-from semantic_kernel.connectors.ai.open_ai.services.azure_chat_completion import AzureChatCompletion
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.contents.chat_message_content import ChatMessageContent
-from semantic_kernel.contents.utils.author_role import AuthorRole
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from data_models.chat_context import ChatContext
 from data_models.chat_context_accessor import ChatContextAccessor
@@ -32,7 +28,7 @@ class SimulatedUserProtocol(Protocol):
         """Prepare the user to start the conversation."""
         ...
 
-    async def generate_user_message(self, chat_history: ChatHistory) -> str:
+    async def generate_user_message(self, chat_history: List[ChatMessage]) -> str:
         """Generate a user message based on the chat history."""
         ...
 
@@ -50,7 +46,7 @@ class ProceedUser:
         self.followup_questions = followup_questions
         self.followup_asked = False
 
-    async def generate_user_message(self, chat_history: ChatHistory) -> str:
+    async def generate_user_message(self, chat_history: List[ChatMessage]) -> str:
         if not self.followup_asked and self.followup_questions:
             self.followup_asked = True
             if self.followup_questions:
@@ -69,12 +65,12 @@ class LLMUser:
         self.chat_complete_message = "CONVERSATION COMPLETE"
         self.simulation_prompt = None
         self.is_complete = False
-        self.chat_history = ChatHistory()
-        self.chat_completion_service = AzureChatCompletion(
-            deployment_name=os.environ["AZURE_OPENAI_DEPLOYMENT_NAME"],
+        self.chat_history = []
+        self.chat_completion_service = AzureOpenAIChatClient(
+            model=os.environ["AZURE_OPENAI_DEPLOYMENT_NAME"],
             api_version="2025-04-01-preview",
             endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-            ad_token_provider=app_ctx.cognitive_services_token_provider if not hasattr(os.environ,"AZURE_OPENAI_API_KEY") else None,
+            credential=app_ctx.cognitive_services_token_provider if not hasattr(os.environ, "AZURE_OPENAI_API_KEY") else None,
         )
 
     def setup(self, patient_id: str, initial_query: str, followup_questions: list[str] = None):
@@ -113,59 +109,58 @@ you sent to start the conversation was:
 
 Remember to ask only one follow-up question at a time, waiting for the agent's response before proceeding to the next question.
 """
-        self.chat_history = ChatHistory()
-        self.chat_history.add_system_message(self.simulation_prompt)
+        self.chat_history = [ChatMessage(role=Role.SYSTEM, content=self.simulation_prompt)]
         self.is_complete = False
 
-    async def generate_user_message(self, agent_chat_history: ChatHistory) -> str:
+    async def generate_user_message(self, agent_chat_history: List[ChatMessage]) -> str:
         """Generate a user message based on the chat history."""
         new_messages = self._extract_new_messages(agent_chat_history)
         if not new_messages:
             return ""
 
-        self.chat_history.add_user_message(self._transform_chat_history(new_messages))
+        self.chat_history.append(ChatMessage(role=Role.USER, content=self._transform_chat_history(new_messages)))
 
-        response = await self.chat_completion_service.get_chat_message_content(
-            chat_history=self.chat_history, settings=AzureChatPromptExecutionSettings()
+        response = await self.chat_completion_service.get_response(
+            messages=self.chat_history
         )
 
-        if response.content == self.chat_complete_message:
+        if response.text == self.chat_complete_message:
             self.is_complete = True
             return ""
 
-        return response.content
+        return response.text
 
-    def _extract_new_messages(self, chat_history: ChatHistory) -> list[ChatMessageContent]:
+    def _extract_new_messages(self, chat_history: List[ChatMessage]) -> List[ChatMessage]:
         """
         Extract new messages since last user message.
 
         Args:
-            ChatHistory chat_history: The chat history containing messages from the user and agents.
+            chat_history: The chat history containing messages from the user and agents.
 
         Returns:
-            str: String representation of the latest messages.
+            List of the latest messages.
         """
         last_user_message_idx = -1
-        for i, message in enumerate(chat_history.messages):
-            if message.role == AuthorRole.USER:
+        for i, message in enumerate(chat_history):
+            if message.role == Role.USER:
                 last_user_message_idx = i
 
-        return chat_history.messages[last_user_message_idx + 1:]
+        return chat_history[last_user_message_idx + 1:]
 
-    def _transform_chat_history(self, messages: list[ChatMessageContent]) -> str:
+    def _transform_chat_history(self, messages: List[ChatMessage]) -> str:
         """
         Transforms the chat history into a format suitable for the LLM simulation.
 
         Args:
-            ChatHistory chat_history: The chat history containing messages from the user and agents.
+            messages: List of chat messages containing messages from the user and agents.
 
         Returns:
             str: String representation of the chat history.
         """
         messages_str: str = ""
         for message in messages:
-            if message.role == AuthorRole.ASSISTANT:
-                messages_str += f"{message.name}: {message.content}\n\n"
+            if message.role == Role.ASSISTANT:
+                messages_str += f"{message.name}: {message.text}\n\n"
 
         return messages_str.strip()
 
@@ -377,7 +372,7 @@ class ChatSimulator:
         Returns:
             self: Returns the instance for method chaining.
         """
-        user_message = ChatMessageContent(role=AuthorRole.USER, content=message)
+        user_message = ChatMessage(role=Role.USER, text=message)
         self._print_message(user_message)
         await self.group_chat.add_chat_message(user_message)
         self.group_chat.is_complete = False
@@ -427,10 +422,10 @@ class ChatSimulator:
 
         return self
 
-    def _print_message(self, message: ChatMessageContent):
+    def _print_message(self, message: ChatMessage):
         """Print the message to the console if print_messages is enabled."""
         if self.print_messages:
-            logging.info(f"# {message.role} - {message.name or '*'}: '{message.content}'")
+            logging.info(f"# {message.role} - {message.name or '*'}: '{message.text}'")
 
     def _process_csv_content(
         self,

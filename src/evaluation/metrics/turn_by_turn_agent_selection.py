@@ -2,9 +2,8 @@ import logging
 import re
 from typing import Any, Dict, List
 
-from semantic_kernel.connectors.ai.open_ai.services.azure_chat_completion import AzureChatCompletion
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.contents.utils.author_role import AuthorRole
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from .base import AgentLLMasJudge
 
@@ -42,7 +41,7 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
 """
 
     def __init__(self,
-                 evaluation_llm_service: AzureChatCompletion,
+                 evaluation_llm_service: AzureOpenAIChatClient,
                  system_prompt: str = None,
                  metric_name: str = "turn_by_turn_agent_selection",
                  description: str = "Evaluates each individual agent selection decision by the orchestrator",
@@ -111,7 +110,7 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
         # Filter using dynamically loaded valid agents
         return [agent for agent in agents if agent.lower() in self.valid_agents]
 
-    def _split_chat_history(self, chat_history: ChatHistory) -> list[ChatHistory]:
+    def _split_chat_history(self, chat_history: List[ChatMessage]) -> list[List[ChatMessage]]:
         """
         Split the chat history into segments that represent complete interactions.
         A complete interaction must have:
@@ -120,21 +119,21 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
         3. Any follow-up agent interactions completed
         """
         segments = []
-        messages = [msg for msg in chat_history.messages if msg.content]
+        messages = [msg for msg in chat_history if msg.content]
 
-        current_segment = ChatHistory()
+        current_segment = []
         current_trigger = None
         current_orchestrator = None
         last_agent = None
 
         for i, msg in enumerate(messages):
-            if msg.role == AuthorRole.USER:
+            if msg.role == Role.USER:
                 # Start new segment on user message
-                if current_segment.messages:
+                if current_segment:
                     segments.append(current_segment)
-                current_segment = ChatHistory()
+                current_segment = []
                 # current_trigger = msg  # Unused variable
-                current_segment.add_message(msg)
+                current_segment.append(msg)
                 current_orchestrator = None
 
             elif msg.name == "Orchestrator":
@@ -144,9 +143,9 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
                     self.planned_agents.extend(agents)
 
                 current_orchestrator = msg
-                current_segment.add_message(msg)
+                current_segment.append(msg)
 
-            elif msg.role == AuthorRole.ASSISTANT and msg.name != "Orchestrator":
+            elif msg.role == Role.ASSISTANT and msg.name != "Orchestrator":
                 # Add agent response if it's either:
                 # 1. A direct response to orchestrator
                 # 2. A planned agent from initial outline
@@ -154,23 +153,21 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
                 if (current_orchestrator or
                     msg.name in self.planned_agents or
                         (last_agent and last_agent != msg.name)):
-                    current_segment.add_message(msg)
+                    current_segment.append(msg)
                     last_agent = msg.name
 
                 # Complete segment if we have a valid interaction
-                if len(current_segment.messages) >= 2:
-                    new_segment = ChatHistory()
-                    for message in current_segment.messages:
-                        new_segment.add_message(message)
+                if len(current_segment) >= 2:
+                    new_segment = current_segment.copy()
                     segments.append(new_segment)
 
                     # Start new segment preserving context
-                    current_segment = ChatHistory()
+                    current_segment = []
                     current_orchestrator = None
 
         return segments
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> List[Dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> List[Dict[str, Any]]:
         """
         Evaluate agent selection decisions in the chat history.
         Called by Evaluator._evaluate() through the metric interface.
@@ -209,7 +206,7 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
 
         return complete_results
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """Evaluate one agent selection decision."""
         # Extract key elements from the segment
         user_query = None
@@ -217,15 +214,15 @@ Your response must begin with "Rating: X" where X is your score (1-5), followed 
         selected_agent = None
         agent_response = None
 
-        for msg in segment.messages:
+        for msg in segment:
             if not msg.content:
                 continue
 
-            if msg.role == AuthorRole.USER:
+            if msg.role == Role.USER:
                 user_query = msg.content
             elif msg.name == "Orchestrator":
                 orchestrator_message = msg.content
-            elif msg.role == AuthorRole.ASSISTANT and msg.name != "Orchestrator":
+            elif msg.role == Role.ASSISTANT and msg.name != "Orchestrator":
                 selected_agent = msg.name
                 agent_response = msg.content
 

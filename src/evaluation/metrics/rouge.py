@@ -2,7 +2,7 @@
 # Licensed under the MIT license.
 
 import logging
-from typing import Any
+from typing import Any, List
 
 try:
     from evaluate import load
@@ -11,7 +11,7 @@ except ImportError:
         "The 'evaluate' library is not installed. Please install it using 'pip install evaluate'."
     )
 
-from semantic_kernel.contents.chat_history import ChatHistory
+from agent_framework import ChatMessage
 
 from .base import ReferenceBasedMetric
 
@@ -42,7 +42,7 @@ class RougeMetric(ReferenceBasedMetric):
     def description(self) -> str:
         return "Evaluates response quality using sequence similarity against reference responses"
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate one segment using ROUGE scores.
 

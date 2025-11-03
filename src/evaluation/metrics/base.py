@@ -5,13 +5,10 @@ import logging
 import os
 import re
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
-from semantic_kernel.connectors.ai.open_ai.prompt_execution_settings.azure_chat_prompt_execution_settings import \
-    AzureChatPromptExecutionSettings
-from semantic_kernel.connectors.ai.open_ai.services.azure_chat_completion import AzureChatCompletion
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.contents.utils.author_role import AuthorRole
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from evaluation.utils import chat_history_to_readable_text
 
@@ -19,60 +16,60 @@ from evaluation.utils import chat_history_to_readable_text
 class EvaluationMetric(ABC):
     """Base class for all evaluation metrics."""
 
-    def chat_history_to_text(self, chat_history: ChatHistory) -> str:
+    def chat_history_to_text(self, chat_history: List[ChatMessage]) -> str:
         """
         Convert chat history to readable text with optional summarization.
 
         Args:
-            chat_history: ChatHistory object containing the conversation
+            chat_history: List of ChatMessage objects containing the conversation
 
         Returns:
             A formatted string representation of the conversation
         """
         messages = []
-        for msg in chat_history.messages:
+        for msg in chat_history:
             if not msg.content:
                 continue
 
             role = msg.role.value.upper()
-            if role == AuthorRole.ASSISTANT.value.upper():
+            if role == Role.ASSISTANT.value.upper():
                 role += f" (agent id: {msg.name})"
             messages.append(f"{role}:\n{msg.content}\n\n---\n\n")
 
         return "".join(messages)
 
-    def create_context_summary(self, history: ChatHistory) -> dict:
+    def create_context_summary(self, history: List[ChatMessage]) -> dict:
         """Create structured summary focusing on the current turn."""
         return {
-            "num_turns": len([m for m in history.messages if m.role == AuthorRole.USER]),
+            "num_turns": len([m for m in history if m.role == Role.USER]),
             "agents_involved": self._get_unique_agents(history),
             "conversation_flow": self._summarize_current_turn(history)
         }
 
-    def _get_unique_agents(self, history: ChatHistory) -> list[str]:
+    def _get_unique_agents(self, history: List[ChatMessage]) -> list[str]:
         """Get unique agents in conversation."""
         agents = set()
-        for msg in history.messages:
-            if msg.role == AuthorRole.ASSISTANT and msg.name != "Orchestrator":
+        for msg in history:
+            if msg.role == Role.ASSISTANT and msg.name != "Orchestrator":
                 agents.add(msg.name)
         return sorted(list(agents))
 
-    def _summarize_current_turn(self, history: ChatHistory) -> str:
+    def _summarize_current_turn(self, history: List[ChatMessage]) -> str:
         """Summarize flow of current conversation turn."""
         flow = []
         # Get last user message
-        for msg in reversed(history.messages):
-            if msg.role == AuthorRole.USER:
+        for msg in reversed(history):
+            if msg.role == Role.USER:
                 flow.append("USER query")
                 break
 
         # Add subsequent messages
-        for msg in history.messages:
+        for msg in history:
             if msg in flow:
                 continue
             if msg.name == "Orchestrator":
                 flow.append("ORCHESTRATOR response")
-            elif msg.role == AuthorRole.ASSISTANT:
+            elif msg.role == Role.ASSISTANT:
                 flow.append(f"{msg.name} response")
 
         return " > ".join(flow)  # Use plain '>' instead of unicode arrow
@@ -90,12 +87,12 @@ class EvaluationMetric(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate the chat history according to the metric.
 
         Args:
-            chat_history: The full chat history as text
+            chat_history: The full chat history as a list of ChatMessage objects
 
         Returns:
             A dictionary containing at least 'score' and 'explanation' keys
@@ -153,7 +150,7 @@ class AgentEvaluationMetric(EvaluationMetric):
         self.agent_name = agent_name
         self.context_window = context_window
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate all instances where the target agent responded in the chat history.
 
@@ -187,7 +184,7 @@ class AgentEvaluationMetric(EvaluationMetric):
         return individual_results
 
     @abstractmethod
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate a single conversation segment.
 
@@ -200,7 +197,7 @@ class AgentEvaluationMetric(EvaluationMetric):
         """
         raise NotImplementedError("Subclasses must implement _evaluate_segment method")
 
-    def _split_chat_history(self, chat_history: ChatHistory) -> list[ChatHistory]:
+    def _split_chat_history(self, chat_history: List[ChatMessage]) -> list[List[ChatMessage]]:
         """
         Split the chat history into segments ending with the target agent's responses.
 
@@ -217,7 +214,7 @@ class AgentEvaluationMetric(EvaluationMetric):
         segments = []
 
         # Ignore messages without content
-        messages = [msg for msg in chat_history.messages if msg.content]
+        messages = [msg for msg in chat_history if msg.content]
         if not messages:
             return segments
 
@@ -226,14 +223,14 @@ class AgentEvaluationMetric(EvaluationMetric):
         while i < len(messages):
             msg = messages[i]
 
-            if msg.role == AuthorRole.ASSISTANT and msg.name == self.agent_name:
-                # Create a new chat history for this segment
+            if msg.role == Role.ASSISTANT and msg.name == self.agent_name:
+                # Create a new segment list for this target agent response
                 start_idx = max(last_target_agent_message_idx + 1, i - self.context_window)
-                segment = ChatHistory()
+                segment = []
 
                 # Add context window and the agent's message to the segment
                 for j in range(start_idx, i + 1):
-                    segment.add_message(messages[j])
+                    segment.append(messages[j])
 
                 # Update the last target agent message index
                 last_target_agent_message_idx = i
@@ -241,8 +238,8 @@ class AgentEvaluationMetric(EvaluationMetric):
                 # Check for consecutive messages from the same agent
                 i += 1
                 msg = messages[i] if i < len(messages) else None
-                while msg and msg.role == AuthorRole.ASSISTANT and msg.name == self.agent_name:
-                    segment.add_message(msg)
+                while msg and msg.role == Role.ASSISTANT and msg.name == self.agent_name:
+                    segment.append(msg)
 
                     i += 1
                     last_target_agent_message_idx = i
@@ -255,11 +252,11 @@ class AgentEvaluationMetric(EvaluationMetric):
 
         return segments
 
-    def _extract_agent_response(self, chat_history: ChatHistory) -> Optional[str]:
+    def _extract_agent_response(self, chat_history: List[ChatMessage]) -> Optional[str]:
         """Extract the target agent's latest response from chat history."""
-        for message in reversed(chat_history.messages):
+        for message in reversed(chat_history):
             if (
-                message.role == AuthorRole.ASSISTANT
+                message.role == Role.ASSISTANT
                 and message.name == self.agent_name
                 and message.content
             ):
@@ -342,7 +339,7 @@ class LLMasJudge(EvaluationMetric):
     to extract a rating.
     """
 
-    def __init__(self, evaluation_llm_service: AzureChatCompletion):
+    def __init__(self, evaluation_llm_service: AzureOpenAIChatClient):
         """
         Initialize the LLM-based evaluator.
 
@@ -385,12 +382,12 @@ class LLMasJudge(EvaluationMetric):
         """
         pass
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate the chat history using the LLM.
 
         Args:
-            chat_history: The full chat history as text
+            chat_history: The full chat history as list of messages
             patient_id: Optional patient ID for context
 
         Returns:
@@ -398,7 +395,7 @@ class LLMasJudge(EvaluationMetric):
         """
         return await self._evaluate_content(chat_history)
 
-    async def _evaluate_content(self, content_to_evaluate: ChatHistory) -> list[dict[str, Any]]:
+    async def _evaluate_content(self, content_to_evaluate: List[ChatMessage]) -> list[dict[str, Any]]:
         """
         Helper method to evaluate content using the LLM.
 
@@ -409,19 +406,19 @@ class LLMasJudge(EvaluationMetric):
             List containing evaluation results with score and explanation
         """
         # Prepare the chat history to send to the LLM
-        self_chat_history = ChatHistory()
-        self_chat_history.add_system_message(self.system_prompt)
+        self_chat_history = [
+            ChatMessage(role=Role.SYSTEM, content=self.system_prompt)
+        ]
 
         chat_history_text = self.chat_history_to_text(content_to_evaluate)
-        self_chat_history.add_user_message(f"Here is the conversation to evaluate:\n\n{chat_history_text}")
-
-        # Get the evaluation from the LLM
-        response = await self.evaluation_llm_service.get_chat_message_content(
-            chat_history=self_chat_history,
-            settings=AzureChatPromptExecutionSettings()
+        self_chat_history.append(
+            ChatMessage(role=Role.USER, content=f"Here is the conversation to evaluate:\n\n{chat_history_text}")
         )
 
-        content = response.content
+        # Get the evaluation from the LLM
+        response = await self.evaluation_llm_service.complete(messages=self_chat_history)
+
+        content = response.message.content
 
         # Extract the score using the subclass implementation
         try:
@@ -479,7 +476,7 @@ class AgentLLMasJudge(AgentEvaluationMetric, LLMasJudge):
     Base class for metrics that use an LLM to evaluate specific agent responses.
     """
 
-    def __init__(self, evaluation_llm_service: AzureChatCompletion, agent_name: str, context_window: int = 5):
+    def __init__(self, evaluation_llm_service: AzureOpenAIChatClient, agent_name: str, context_window: int = 5):
         """
         Initialize the agent LLM-based evaluator.
 
@@ -491,7 +488,7 @@ class AgentLLMasJudge(AgentEvaluationMetric, LLMasJudge):
         AgentEvaluationMetric.__init__(self, agent_name, context_window)
         LLMasJudge.__init__(self, evaluation_llm_service)
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate a single conversation segment using the LLM.
 
@@ -520,7 +517,7 @@ class AgentReferenceBasedLLMasJudge(AgentLLMasJudge, ReferenceBasedMetric):
     Evaluation metric that uses an LLM to judge agent responses against reference answers.
     """
 
-    def __init__(self, evaluation_llm_service: AzureChatCompletion, agent_name: str,
+    def __init__(self, evaluation_llm_service: AzureOpenAIChatClient, agent_name: str,
                  reference_dir_path: str, context_window: int = 5):
         """
         Initialize the agent reference-based evaluation metric.
@@ -535,7 +532,7 @@ class AgentReferenceBasedLLMasJudge(AgentLLMasJudge, ReferenceBasedMetric):
         AgentLLMasJudge.__init__(self, evaluation_llm_service, agent_name, context_window)
         ReferenceBasedMetric.__init__(self, agent_name, reference_dir_path, context_window)
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate agent responses against reference answers.
 
@@ -560,7 +557,7 @@ class AgentReferenceBasedLLMasJudge(AgentLLMasJudge, ReferenceBasedMetric):
         # Use the AgentEvaluationMetric method to evaluate segments
         return await AgentEvaluationMetric.evaluate(self, chat_history, patient_id)
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate a single conversation segment against the reference answer.
 
@@ -572,25 +569,26 @@ class AgentReferenceBasedLLMasJudge(AgentLLMasJudge, ReferenceBasedMetric):
             Evaluation result for this segment
         """
         # Prepare the chat history to send to the LLM
-        eval_chat_history = ChatHistory()
-        eval_chat_history.add_system_message(self.system_prompt)
+        eval_chat_history = [
+            ChatMessage(role=Role.SYSTEM, content=self.system_prompt)
+        ]
 
         chat_segment_text = self.chat_history_to_text(segment)
 
         # Include both the segment and the reference in the message to the LLM
-        eval_chat_history.add_user_message(
-            f"Here is the conversation segment to evaluate:\n\n{chat_segment_text}\n\n"
-            f"Reference answer for patient {self._current_patient_id}:\n\n{self._current_reference}\n\n"
-            f"Compare the agent's response to the reference answer and provide a rating."
+        eval_chat_history.append(
+            ChatMessage(
+                role=Role.USER,
+                content=f"Here is the conversation segment to evaluate:\n\n{chat_segment_text}\n\n"
+                        f"Reference answer for patient {self._current_patient_id}:\n\n{self._current_reference}\n\n"
+                        f"Compare the agent's response to the reference answer and provide a rating."
+            )
         )
 
         # Get the evaluation from the LLM
-        response = await self.evaluation_llm_service.get_chat_message_content(
-            chat_history=eval_chat_history,
-            settings=AzureChatPromptExecutionSettings()
-        )
+        response = await self.evaluation_llm_service.complete(messages=eval_chat_history)
 
-        content = response.content
+        content = response.message.content
 
         # Extract the score
         try:

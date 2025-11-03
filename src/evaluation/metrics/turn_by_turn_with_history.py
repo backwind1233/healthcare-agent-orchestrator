@@ -2,9 +2,8 @@ import logging
 import re
 from typing import Any, Dict, List
 
-from semantic_kernel.connectors.ai.open_ai.services.azure_chat_completion import AzureChatCompletion
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.contents.utils.author_role import AuthorRole
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from .base import AgentLLMasJudge
 
@@ -19,7 +18,7 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
     }
 
     def __init__(self,
-                 evaluation_llm_service: AzureChatCompletion,
+                 evaluation_llm_service: AzureOpenAIChatClient,
                  system_prompt: str = None,
                  metric_name: str = "turn_by_turn_agent_selection",
                  description: str = None,
@@ -106,14 +105,14 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
 
         return sorted(list(valid_matches))
 
-    def _split_chat_history(self, chat_history: ChatHistory) -> list[ChatHistory]:
+    def _split_chat_history(self, chat_history: List[ChatMessage]) -> list[List[ChatMessage]]:
         """Split chat history into progressive turns while maintaining all context."""
         segments = []
-        messages = [msg for msg in chat_history.messages if msg.content]
+        messages = [msg for msg in chat_history if msg.content]
 
         # Track conversation progress
         accumulated_messages = []
-        current_segment = ChatHistory()
+        current_segment = []
         i = 0
 
         while i < len(messages):
@@ -121,25 +120,25 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
             accumulated_messages.append(msg)
 
             # Handle conversation segments
-            if msg.role == AuthorRole.USER:
-                if current_segment.messages:
+            if msg.role == Role.USER:
+                if current_segment:
                     # Create segment with all previous context
                     context_segment = self._create_progressive_segment(accumulated_messages[:-1], current_segment)
                     segments.append(context_segment)
-                    current_segment = ChatHistory()
-                current_segment.add_message(msg)
+                    current_segment = []
+                current_segment.append(msg)
 
             elif msg.name == self.agent_name:
-                current_segment.add_message(msg)
+                current_segment.append(msg)
 
                 # Look ahead for agent responses
                 j = i + 1
                 while j < len(messages):
                     next_msg = messages[j]
-                    if next_msg.role == AuthorRole.USER:
+                    if next_msg.role == Role.USER:
                         break
-                    if next_msg.role == AuthorRole.ASSISTANT:
-                        current_segment.add_message(next_msg)
+                    if next_msg.role == Role.ASSISTANT:
+                        current_segment.append(next_msg)
                         accumulated_messages.append(next_msg)
                     j += 1
                 i = j - 1
@@ -147,55 +146,55 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
                 # Add completed segment with full context
                 context_segment = self._create_progressive_segment(accumulated_messages, current_segment)
                 segments.append(context_segment)
-                current_segment = ChatHistory()
+                current_segment = []
 
             i += 1
 
         # Add final segment if not empty
-        if current_segment.messages:
+        if current_segment:
             context_segment = self._create_progressive_segment(accumulated_messages, current_segment)
             segments.append(context_segment)
 
         return segments
 
-    def _create_progressive_segment(self, context_messages: list, current_segment: ChatHistory) -> ChatHistory:
+    def _create_progressive_segment(self, context_messages: list, current_segment: List[ChatMessage]) -> List[ChatMessage]:
         """Create new segment with full conversation context."""
-        new_segment = ChatHistory()
+        new_segment = []
 
         # Add all context messages from previous turns
         for msg in context_messages:
-            if msg not in current_segment.messages:
-                new_segment.add_message(msg)
+            if msg not in current_segment:
+                new_segment.append(msg)
 
         # Add current segment messages
-        for msg in current_segment.messages:
-            new_segment.add_message(msg)
+        for msg in current_segment:
+            new_segment.append(msg)
 
         return new_segment
 
-    def create_context_summary(self, history: ChatHistory) -> dict:
+    def create_context_summary(self, history: List[ChatMessage]) -> dict:
         """Create structured summary focusing on conversation context and flow."""
         return {
-            "num_turns": len([m for m in history.messages if m.role == AuthorRole.USER]),
+            "num_turns": len([m for m in history if m.role == Role.USER]),
             "agents_involved": self._get_unique_agents(history),
             "conversation_flow": self._summarize_conversation_flow(history)
         }
 
-    def _summarize_conversation_flow(self, history: ChatHistory) -> str:
+    def _summarize_conversation_flow(self, history: List[ChatMessage]) -> str:
         """Summarize the progressive flow of conversation."""
         flow = []
 
-        for msg in history.messages:
-            if msg.role == AuthorRole.USER:
+        for msg in history:
+            if msg.role == Role.USER:
                 flow.append("USER query")
             elif msg.name == "Orchestrator":
                 flow.append("ORCHESTRATOR response")
-            elif msg.role == AuthorRole.ASSISTANT:
+            elif msg.role == Role.ASSISTANT:
                 flow.append(f"{msg.name} response")
 
         return " > ".join(flow)
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> List[Dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> List[Dict[str, Any]]:
         """
         Evaluate agent selection decisions in the chat history.
         Called by Evaluator._evaluate() through the metric interface.
@@ -234,22 +233,22 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
 
         return complete_results
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """Evaluate one segment with context."""
         # Extract messages maintaining sequence
         latest_messages = []
-        for msg in segment.messages:
+        for msg in segment:
             if not msg.content:
                 continue
 
-            if msg.role == AuthorRole.USER:
+            if msg.role == Role.USER:
                 # Include all user messages to maintain conversation flow
                 latest_messages.append(msg)
             elif msg.name == self.agent_name:  # Use instance attribute
                 # Add orchestrator message if not already present
                 if not any(m for m in latest_messages if m.name == self.agent_name):
                     latest_messages.append(msg)
-            elif msg.role == AuthorRole.ASSISTANT and msg.name != self.agent_name:
+            elif msg.role == Role.ASSISTANT and msg.name != self.agent_name:
                 # Add agent responses if not already present
                 if not any(m for m in latest_messages if m.name == msg.name):
                     latest_messages.append(msg)
@@ -258,23 +257,25 @@ class TurnByTurnEvaluatorWithContext(AgentLLMasJudge):
         context_summary = self.create_context_summary(segment)
 
         # Create evaluation segment with context
-        eval_segment = ChatHistory()
-        eval_segment.add_system_message(
-            f"Previous conversation context ({context_summary['num_turns']} turns):\n" +
-            f"Agents involved: {', '.join(context_summary['agents_involved'])}\n" +
-            f"Conversation flow: {context_summary['conversation_flow']}"
-        )
+        eval_segment = [
+            ChatMessage(
+                role=Role.SYSTEM,
+                content=f"Previous conversation context ({context_summary['num_turns']} turns):\n" +
+                        f"Agents involved: {', '.join(context_summary['agents_involved'])}\n" +
+                        f"Conversation flow: {context_summary['conversation_flow']}"
+            )
+        ]
 
         # Add all messages maintaining sequence
         for msg in latest_messages:
-            eval_segment.add_message(msg)
+            eval_segment.append(msg)
 
         # Use parent class for LLM evaluation
         result = await super()._evaluate_segment(eval_segment, patient_id)
 
         # Get latest messages for each role
-        latest_user = next((msg for msg in reversed(segment.messages) if msg.role == AuthorRole.USER), None)
-        latest_orchestrator = next((msg for msg in reversed(segment.messages) if msg.name == "Orchestrator"), None)
+        latest_user = next((msg for msg in reversed(segment) if msg.role == Role.USER), None)
+        latest_orchestrator = next((msg for msg in reversed(segment) if msg.name == "Orchestrator"), None)
 
         # Add details to results
         for r in result:

@@ -8,9 +8,8 @@ import re
 from typing import Any, Dict, List
 
 import pandas as pd
-from semantic_kernel.connectors.ai.open_ai.prompt_execution_settings.azure_chat_prompt_execution_settings import \
-    AzureChatPromptExecutionSettings
-from semantic_kernel.contents.chat_history import ChatHistory
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from .base import AgentReferenceBasedLLMasJudge
 
@@ -161,7 +160,7 @@ class TBFactMetric(AgentReferenceBasedLLMasJudge):
         self.entailment_evaluation_prompt_template = entailment_evaluation_prompt_template
         self.reference_facts_cache = reference_facts or {}  # Initialize with provided facts or empty dict
 
-    async def evaluate(self, chat_history: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def evaluate(self, chat_history: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate agent responses against reference answers, caching extracted reference facts.
 
@@ -275,7 +274,7 @@ class TBFactMetric(AgentReferenceBasedLLMasJudge):
             reference_text=reference_text
         )
 
-    async def _evaluate_segment(self, segment: ChatHistory, patient_id: str | None = None) -> list[dict[str, Any]]:
+    async def _evaluate_segment(self, segment: List[ChatMessage], patient_id: str | None = None) -> list[dict[str, Any]]:
         """
         Evaluate a single conversation segment for factual consistency.
 
@@ -360,17 +359,14 @@ class TBFactMetric(AgentReferenceBasedLLMasJudge):
         """
         fact_extraction_prompt = self.get_fact_extraction_prompt(text)
 
-        extraction_chat = ChatHistory()
-        extraction_chat.add_system_message(
-            "You are a medical fact extraction assistant. Extract facts from medical text as JSON.")
-        extraction_chat.add_user_message(fact_extraction_prompt)
+        extraction_chat = [
+            ChatMessage(role=Role.SYSTEM, content="You are a medical fact extraction assistant. Extract facts from medical text as JSON."),
+            ChatMessage(role=Role.USER, content=fact_extraction_prompt)
+        ]
 
-        response = await self.evaluation_llm_service.get_chat_message_content(
-            chat_history=extraction_chat,
-            settings=AzureChatPromptExecutionSettings()
-        )
+        response = await self.evaluation_llm_service.complete(messages=extraction_chat)
 
-        content = response.content
+        content = response.message.content
 
         try:
             # Look for JSON pattern in the response
@@ -404,16 +400,14 @@ class TBFactMetric(AgentReferenceBasedLLMasJudge):
 
         entailment_prompt = self.get_entailment_evaluation_prompt(facts_formatted, reference_text)
 
-        entailment_chat = ChatHistory()
-        entailment_chat.add_system_message("You are a medical entailment evaluation assistant.")
-        entailment_chat.add_user_message(entailment_prompt)
+        entailment_chat = [
+            ChatMessage(role=Role.SYSTEM, content="You are a medical entailment evaluation assistant."),
+            ChatMessage(role=Role.USER, content=entailment_prompt)
+        ]
 
-        response = await self.evaluation_llm_service.get_chat_message_content(
-            chat_history=entailment_chat,
-            settings=AzureChatPromptExecutionSettings()
-        )
+        response = await self.evaluation_llm_service.complete(messages=entailment_chat)
 
-        content = response.content
+        content = response.message.content
 
         try:
             # Look for JSON pattern in the response
