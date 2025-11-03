@@ -9,12 +9,11 @@ from botbuilder.core import MessageFactory, TurnContext
 from botbuilder.core.teams import TeamsActivityHandler
 from botbuilder.integration.aiohttp import CloudAdapter
 from botbuilder.schema import Activity, ActivityTypes
-from semantic_kernel.agents import AgentGroupChat
 
 from data_models.app_context import AppContext
 from data_models.chat_context import ChatContext
 from errors import NotAuthorizedError
-from group_chat import create_group_chat
+from group_chat import create_group_chat, GroupChatOrchestrator
 
 logger = logging.getLogger(__name__)
 
