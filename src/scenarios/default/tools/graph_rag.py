@@ -8,7 +8,7 @@ import re
 
 import aiohttp
 from azure.core.exceptions import ResourceNotFoundError
-from semantic_kernel.functions import kernel_function
+
 
 from data_models.chat_artifact import ChatArtifact, ChatArtifactFilename, ChatArtifactIdentifier
 from data_models.chat_context import ChatContext
@@ -36,7 +36,6 @@ class GraphRagPlugin:
         self.chat_ctx = chat_ctx
         self.data_access = data_access
 
-    @kernel_function()
     async def process_prompt(self, prompt: str) -> tuple[str, dict]:
         """
         Processes a prompt using the Graph RAG API and returns the text and sources in a dictionary.

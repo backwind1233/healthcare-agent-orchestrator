@@ -6,8 +6,8 @@ import os
 
 import aiohttp
 import numpy as np
+
 import scipy.special
-from semantic_kernel.functions import kernel_function
 
 from data_models.plugin_configuration import PluginConfiguration
 
@@ -16,15 +16,14 @@ def create_plugin(plugin_config: PluginConfiguration):
     return MedImageInsightPlugin(plugin_config)
 
 
-class MedImageInsightPlugin:
     def __init__(self, config: PluginConfiguration):
         self.azureml_token_provider = config.azureml_token_provider
         self.data_access = config.data_access
         self.url = config.agent_config["hls_model_endpoint"].get("med_image_insight")
         self.root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    @kernel_function(description="Calculates the likelihood that a tumor is malignant")
     async def tumor_malignant(self, patient_id: str, filename: str, prompt: str):
+        """Calculates the likelihood that a tumor is malignant (Agent Framework tool)."""
         image_stream = await self.data_access.image_accessor.read(patient_id, filename)
         base64_image = base64.b64encode(image_stream.read()).decode("utf-8")
         body = {

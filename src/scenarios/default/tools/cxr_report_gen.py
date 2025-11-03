@@ -5,7 +5,7 @@ import base64
 import os
 
 import aiohttp
-from semantic_kernel.functions import kernel_function
+
 
 from data_models.plugin_configuration import PluginConfiguration
 
@@ -21,7 +21,6 @@ class CxrReportGenPlugin:
         self.url = config.agent_config["hls_model_endpoint"].get("cxr_report_gen")
         self.root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    @kernel_function()
     async def generate_findings(self, patient_id: str, filename: str, indication: str):
         """
         Generates findings for a given patient based on the provided image (chest x-ray only) and indication. Indication should be short, e.g. "Chest pain" or "Pneumonia". 

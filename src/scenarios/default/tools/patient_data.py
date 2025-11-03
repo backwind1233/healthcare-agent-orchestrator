@@ -7,14 +7,11 @@ import os
 import re
 import textwrap
 from uuid import uuid4
+from typing import Annotated
 
 from azure.core.exceptions import ResourceNotFoundError
-from semantic_kernel import Kernel
-from semantic_kernel.connectors.ai.open_ai.prompt_execution_settings.azure_chat_prompt_execution_settings import \
-    AzureChatPromptExecutionSettings
-from semantic_kernel.connectors.ai.open_ai.services.azure_chat_completion import AzureChatCompletion
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.functions import kernel_function
+from agent_framework import ChatMessage, Role
+from agent_framework.azure import AzureOpenAIChatClient
 
 from data_models.chat_artifact import ChatArtifact, ChatArtifactFilename, ChatArtifactIdentifier
 from data_models.chat_context import ChatContext
@@ -29,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 def create_plugin(plugin_config: PluginConfiguration):
     return PatientDataPlugin(
-        plugin_config.kernel,
+        plugin_config.chat_client,
         plugin_config.chat_ctx,
         plugin_config.data_access
     )
@@ -41,16 +38,14 @@ def _is_valid(input: str) -> bool:
 
 
 class PatientDataPlugin:
-    def __init__(self, kernel: Kernel, chat_ctx: ChatContext, data_access: DataAccess):
+    def __init__(self, chat_client: AzureOpenAIChatClient, chat_ctx: ChatContext, data_access: DataAccess):
         self.chat_ctx = chat_ctx
         self.root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.kernel = kernel
+        self.chat_client = chat_client
         self.data_access = data_access
 
-    @kernel_function(
-        description="Load patient images and reports from data store. The output will contain a list of files with name and type."
-    )
-    async def load_patient_data(self, patient_id: str) -> str:
+    async def load_patient_data(self, patient_id: Annotated[str, "The patient ID to load data for"]) -> str:
+        """Load patient images and reports from data store. The output will contain a list of files with name and type."""
         if not _is_valid(patient_id):
             return "Invalid patient ID"
 
@@ -74,52 +69,56 @@ class PatientDataPlugin:
             logger.exception(f"Error loading patient data for {patient_id}")
             return f"Invalid patient ID: {patient_id}. Choose from following patient IDs: {", ".join(patients)}"
 
-    @kernel_function()
-    async def create_timeline(self, patient_id: str) -> str:
-        """
-        Creates a clinical timeline for a patient.
-
-        Args:  
-            patient_id (str): The patient ID to be used.
-
-        Returns:  
-            str: The clinical timeline of the patient.
-        """
+    async def create_timeline(self, patient_id: Annotated[str, "The patient ID to be used"]) -> str:
+        """Creates a clinical timeline for a patient."""
         conversation_id = self.chat_ctx.conversation_id
         files = await self.data_access.clinical_note_accessor.read_all(patient_id)
 
-        chat_completion_service: AzureChatCompletion = self.kernel.get_service(service_id="default")
-        chat_history = ChatHistory()
+        # Create chat messages for the timeline generation
+        messages = [
+            ChatMessage(
+                role=Role.SYSTEM,
+                content=textwrap.dedent("""
+                    Create a Patient Timeline: Organize the patient data in chronological order to create a
+                    clear timeline of the patient's medical history and treatment. Use the provided clinical
+                    notes. The timeline will be used as background for a molecular tumor board discussion.
+                    Be sure to include all relevant details such as:
+                    - Initial presentation and diagnosis
+                    - All biomarkers
+                    - Dates, doseages, and cycles of treatments
+                    - Surgeries
+                    - Biopsies or other pathology results
+                    - Response to treatment, including dates and details of imaging used to evaluate response
+                    - Any other relevant details
+                    Be sure to include an overview of patient demographics and a summary of current status.
+                    Add the referenced clinical note as a source. A source may contain multiple sentences.
+                """).strip()
+            ),
+            ChatMessage(
+                role=Role.SYSTEM,
+                content="You have access to the following patient history:\n" + json.dumps(files)
+            )
+        ]
 
-        # Add instructions
-        chat_history.add_system_message(
-            textwrap.dedent("""
-                Create a Patient Timeline: Organize the patient data in chronological order to create a
-                clear timeline of the patient's medical history and treatment. Use the provided clinical
-                notes. The timeline will be used as background for a molecular tumor board discussion.
-                Be sure to include all relevant details such as:
-                - Initial presentation and diagnosis
-                - All biomarkers
-                - Dates, doseages, and cycles of treatments
-                - Surgeries
-                - Biopsies or other pathology results
-                - Response to treatment, including dates and details of imaging used to evaluate response
-                - Any other relevant details
-                Be sure to include an overview of patient demographics and a summary of current status.
-                Add the referenced clinical note as a source. A source may contain multiple sentences.
-            """).strip()
+        # Create a temporary agent for structured output generation
+        # Use response_format for structured output (JSON schema)
+        agent = self.chat_client.create_agent()
+        thread = agent.get_new_thread()
+        
+        # Add messages to thread
+        for msg in messages:
+            await thread.add_message(msg)
+        
+        # Generate timeline with structured output
+        response_format = self._get_response_format(PatientTimeline)
+        chat_resp = await agent.run(
+            messages[-1].content,
+            thread=thread,
+            response_format=response_format
         )
 
-        # Add patient history
-        chat_history.add_system_message("You have access to the following patient history:\n" + json.dumps(files))
-
-        # Generate timeline
-        # https://devblogs.microsoft.com/semantic-kernel/using-json-schema-for-structured-output-in-python-for-openai-models/
-        settings = self._get_chat_prompt_exec_settings(PatientTimeline)
-        chat_resp = await chat_completion_service.get_chat_message_content(chat_history=chat_history, settings=settings)
-
         # Parse the response to PatientTimeline object
-        timeline = PatientTimeline.model_validate_json(chat_resp.content)
+        timeline = PatientTimeline.model_validate_json(chat_resp.text)
         timeline.patient_id = patient_id
 
         # Save patient timeline
@@ -128,7 +127,7 @@ class PatientDataPlugin:
             patient_id=patient_id,
             filename=ChatArtifactFilename.PATIENT_TIMELINE
         )
-        artifact = ChatArtifact(artifact_id, data=chat_resp.content.encode('utf-8'))
+        artifact = ChatArtifact(artifact_id, data=chat_resp.text.encode('utf-8'))
         await self.data_access.chat_artifact_accessor.write(artifact)
 
         # Format the timeline for display
@@ -146,40 +145,53 @@ class PatientDataPlugin:
 
         return response
 
-    @kernel_function()
-    async def process_prompt(self, patient_id: str, prompt: str) -> str:
-        """  
-        Processes the given prompt using the large text corpus and generates a response.  
-        The prompt is passed to a LLM as a system prompt. 
-
-        Args:  
-            prompt (str): The prompt to be processed as the system prompt.
-            patient_id (str): The patient ID to be used.
-
-        Returns:  
-            str: The generated response based on the large text and the given prompt.  
-        """
+    async def process_prompt(
+        self, 
+        patient_id: Annotated[str, "The patient ID to be used"],
+        prompt: Annotated[str, "The prompt to be processed as the system prompt"]
+    ) -> str:
+        """Processes the given prompt using the large text corpus and generates a response. The prompt is passed to a LLM as a system prompt."""
         if not _is_valid(patient_id):
             return "Invalid patient ID"
 
         conversation_id = self.chat_ctx.conversation_id
         files = await self.data_access.clinical_note_accessor.read_all(patient_id)
 
-        chat_history = ChatHistory()
-        chat_history.add_system_message(
-            "When answering questions, always base the answer strictly on the patient's history. You may infer the " +
-            "answer if it is not directly available. Provide your reasoning if you have inferred the answer. Use the " +
-            "provided clinical notes. Add the referenced clinical notes as sources. A source may contain " +
-            "multiple sentences.")
-        chat_history.add_system_message("You have access to the following patient history:\n" + json.dumps(files))
-        chat_history.add_system_message(prompt)
+        # Create chat messages
+        messages = [
+            ChatMessage(
+                role=Role.SYSTEM,
+                content="When answering questions, always base the answer strictly on the patient's history. You may infer the " +
+                        "answer if it is not directly available. Provide your reasoning if you have inferred the answer. Use the " +
+                        "provided clinical notes. Add the referenced clinical notes as sources. A source may contain " +
+                        "multiple sentences."
+            ),
+            ChatMessage(
+                role=Role.SYSTEM,
+                content="You have access to the following patient history:\n" + json.dumps(files)
+            ),
+            ChatMessage(
+                role=Role.SYSTEM,
+                content=prompt
+            )
+        ]
 
-        chat_completion_service: AzureChatCompletion = self.kernel.get_service(service_id="default")
-        settings = self._get_chat_prompt_exec_settings(PatientDataAnswer)
-        chat_resp = await chat_completion_service.get_chat_message_content(chat_history=chat_history, settings=settings)
+        # Create agent and generate response with structured output
+        agent = self.chat_client.create_agent()
+        thread = agent.get_new_thread()
+        
+        for msg in messages:
+            await thread.add_message(msg)
+        
+        response_format = self._get_response_format(PatientDataAnswer)
+        chat_resp = await agent.run(
+            messages[-1].content,
+            thread=thread,
+            response_format=response_format
+        )
 
         # Parse the response to PatientDataAnswer object
-        answer = PatientDataAnswer.model_validate_json(chat_resp.content)
+        answer = PatientDataAnswer.model_validate_json(chat_resp.text)
         answer_id = str(uuid4())
 
         # Save PatientDataAnswer
@@ -191,9 +203,9 @@ class PatientDataPlugin:
         try:
             answers_artifact = await self.data_access.chat_artifact_accessor.read(artifact_id)
             answers = json.loads(answers_artifact.data.decode('utf-8'))
-            answers[answer_id] = chat_resp.content
+            answers[answer_id] = chat_resp.text
         except ResourceNotFoundError:
-            answers = {answer_id: chat_resp.content}
+            answers = {answer_id: chat_resp.text}
         await self.data_access.chat_artifact_accessor.write(
             ChatArtifact(artifact_id, data=json.dumps(answers).encode('utf-8'))
         )
@@ -211,8 +223,7 @@ class PatientDataPlugin:
         return response
 
     @staticmethod
-    def _get_chat_prompt_exec_settings(response_format) -> AzureChatPromptExecutionSettings:
-        return AzureChatPromptExecutionSettings(
-            response_format=response_format,
-            seed=42
-        )
+    def _get_response_format(response_format):
+        """Helper method to configure response format for structured output.
+        In Agent Framework, response_format can be passed directly to agent.run()."""
+        return response_format

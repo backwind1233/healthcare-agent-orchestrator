@@ -11,11 +11,7 @@ from io import BytesIO
 from azure.core.exceptions import ResourceNotFoundError
 from docx.shared import Inches
 from docxtpl import DocxTemplate, InlineImage, RichText
-from semantic_kernel.connectors.ai.open_ai.prompt_execution_settings.azure_chat_prompt_execution_settings import \
-    AzureChatPromptExecutionSettings
-from semantic_kernel.contents.chat_history import ChatHistory
-from semantic_kernel.functions import kernel_function
-from semantic_kernel.kernel import Kernel
+
 
 from data_models.chat_artifact import ChatArtifact, ChatArtifactFilename, ChatArtifactIdentifier
 from data_models.chat_context import ChatContext
@@ -34,22 +30,17 @@ TEMPLATE_DOC_FILENAME = "tumor_board_template.docx"
 logger = logging.getLogger(__name__)
 
 
-def create_plugin(plugin_config: PluginConfiguration):
     return ContentExportPlugin(
-        kernel=plugin_config.kernel,
         chat_ctx=plugin_config.chat_ctx,
         data_access=plugin_config.data_access
     )
 
 
-class ContentExportPlugin:
-    def __init__(self, kernel: Kernel, chat_ctx: ChatContext, data_access: DataAccess):
+    def __init__(self, chat_ctx: ChatContext, data_access: DataAccess):
         self.root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.chat_ctx = chat_ctx
         self.data_access = data_access
-        self.kernel = kernel
 
-    @kernel_function()
     async def export_to_word_doc(
         self,
         patient_gender: str,
