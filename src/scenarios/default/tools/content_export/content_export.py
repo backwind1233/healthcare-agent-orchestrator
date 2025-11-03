@@ -30,12 +30,14 @@ TEMPLATE_DOC_FILENAME = "tumor_board_template.docx"
 logger = logging.getLogger(__name__)
 
 
+def create_plugin(plugin_config: PluginConfiguration):
     return ContentExportPlugin(
         chat_ctx=plugin_config.chat_ctx,
         data_access=plugin_config.data_access
     )
 
 
+class ContentExportPlugin:
     def __init__(self, chat_ctx: ChatContext, data_access: DataAccess):
         self.root_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.chat_ctx = chat_ctx
