@@ -3,13 +3,15 @@
 
 import os
 
-from semantic_kernel.contents.chat_history import ChatHistory
+from agent_framework import ChatMessage, AgentThread
+from typing import List
 
 
 class ChatContext:
     def __init__(self, conversation_id: str):
         self.conversation_id = conversation_id
-        self.chat_history = ChatHistory()
+        self.chat_history: List[ChatMessage] = []
+        self.thread: AgentThread = None  # Will be initialized when agent is created
         self.patient_id = None
         self.patient_data = []
         self.display_blob_urls = []

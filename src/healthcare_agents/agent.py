@@ -4,13 +4,11 @@
 import logging
 import os
 from collections.abc import AsyncIterable
-from typing import ClassVar, override
+from typing import ClassVar, override, Any
 
 from azure.keyvault.secrets.aio import SecretClient
-from semantic_kernel.agents.agent import Agent
-from semantic_kernel.agents.channels.agent_channel import AgentChannel
-from semantic_kernel.contents import AuthorRole, ChatMessageContent
-from semantic_kernel.exceptions import AgentInvokeException
+from agent_framework import BaseAgent, AgentThread, ChatMessage, Role, AgentRunResponse, AgentRunResponseUpdate
+from agent_framework.exceptions import AgentException
 
 from data_models.app_context import AppContext
 from data_models.chat_context import ChatContext
@@ -20,68 +18,18 @@ from healthcare_agents.config import config
 logger = logging.getLogger(__name__)
 
 
-class HealthcareAgentChannel(AgentChannel):
-    """Healthcare Agent Service - Direct Line channel."""
-
-    def __init__(self):
-        super().__init__()
-        self.history: list[ChatMessageContent] = []
-        logger.debug("HealthcareAgentChannel initialized.")
-
-    @override
-    async def receive(self, history: list[ChatMessageContent]) -> None:
-        for message in history:
-            logger.debug("[history] Received message: %s", message.content)
-            if message.content.strip() != "":
-                self.history.append(message)
-
-    @override
-    async def invoke(self, agent: "HealthcareAgent") -> AsyncIterable[tuple[bool, ChatMessageContent]]:
-        logger.debug("Invoking agent: %s, with user input: %s", agent.name, self.history[-1].content)
-        user_input = self.history[-1].content
-        user_message = ChatMessageContent(role=AuthorRole.USER,
-                                          content=user_input)
-        self.history.append(user_message)
-
-        if agent.client:
-            attachments: list[dict] = await agent.get_attachments()
-            response_dict = await agent.client.process(user_message.content, attachments)
-            response_message = ChatMessageContent(
-                role=AuthorRole.ASSISTANT,
-                name=agent.name,
-                content=response_dict.get("text", ""))
-            self.history.append(response_message)
-            yield True, response_message
-        else:
-            yield True, user_message
-
-    @override
-    async def invoke_stream(self, agent: "HealthcareAgent", history: "list[ChatMessageContent]"):
-        raise NotImplementedError("invoke_stream is not implemented yet.")
-
-    @override
-    async def get_history(self) -> AsyncIterable[ChatMessageContent]:
-        logger.debug("Getting history from HealthcareAgentChannel.")
-        for message in reversed(self.history):
-            yield message
-
-    @override
-    async def reset(self) -> None:
-        logger.debug("Resetting HealthcareAgentChannel.")
-        self.history.clear()
-
-
-class HealthcareAgent(Agent):
-    """Healthcare Agent class for interacting with Healthcare Agent Service."""
-
-    channel_type: ClassVar[type[AgentChannel]] = HealthcareAgentChannel
+class HealthcareAgent(BaseAgent):
+    """Healthcare Agent class for interacting with Healthcare Agent Service.
+    
+    This agent wraps a Healthcare Agent Service client and implements the Agent Framework protocol.
+    """
 
     def __init__(self,
                  name: str = None,
                  chat_ctx: ChatContext = None,
                  app_ctx: AppContext = None,
                  ):
-        super().__init__(name=name)
+        super().__init__()
         self.name = name
         self._chat_ctx = chat_ctx
         self._data_access = app_ctx.data_access
@@ -119,35 +67,54 @@ class HealthcareAgent(Agent):
     def client(self):
         return self._client
 
-    async def create_channel(self) -> AgentChannel:
-        logger.debug("Creating HealthcareAgentChannel.")
-        return HealthcareAgentChannel()
+    def get_new_thread(self) -> AgentThread:
+        """Create a new agent thread for conversation management."""
+        logger.debug("Creating new AgentThread for HealthcareAgent.")
+        return AgentThread()
 
     @override
-    async def get_response(self, message: str) -> ChatMessageContent:
-        logger.debug("Getting response for message: %s", message)
+    async def run(self, user_input: str | ChatMessage, thread: AgentThread = None, **kwargs: Any) -> AgentRunResponse:
+        """Execute the agent with the given input and return a response.
+        
+        Args:
+            user_input: The user's message (string or ChatMessage)
+            thread: Optional thread for conversation context (not used by this agent)
+            **kwargs: Additional keyword arguments
+            
+        Returns:
+            AgentRunResponse containing the agent's response
+        """
+        # Convert input to string if it's a ChatMessage
+        if isinstance(user_input, ChatMessage):
+            message = user_input.content
+        else:
+            message = user_input
+            
+        logger.debug("Running HealthcareAgent with message: %s", message)
+        if not message:
+            raise AgentException("Message is required to invoke the agent.")
+        
+        # Get attachments and process the message
         attachments = await self.get_attachments()
         response_dict = await self.client.process(message, attachments)
-        return ChatMessageContent(
-            role=AuthorRole.ASSISTANT,
-            name=self.name,
-            content=response_dict.get("text", "")
+        response_text = response_dict.get("text", "")
+        
+        # Create response message
+        response_message = ChatMessage(
+            role=Role.ASSISTANT,
+            content=response_text
+        )
+        
+        # Return AgentRunResponse
+        return AgentRunResponse(
+            messages=[response_message],
+            text=response_text
         )
 
     @override
-    async def invoke(self, *args, **kwargs) -> AsyncIterable[ChatMessageContent]:
-        """Invoke the agent and yield a response."""
-        message = kwargs.get("message")
-        logger.debug("Invoking HealthcareAgent with message: %s", message)
-        if not message:
-            raise AgentInvokeException("Message is required to invoke the agent.")
-        response = await self.get_response(message)
-        yield response
-
-    @override
-    async def invoke_stream(self, *args, **kwargs) -> AsyncIterable[ChatMessageContent]:
-        """Invoke the agent as a stream."""
-        raise NotImplementedError("invoke_stream is not implemented.")
+    async def run_stream(self, user_input: str | ChatMessage, thread: AgentThread = None, **kwargs: Any) -> AsyncIterable[AgentRunResponseUpdate]:
+        """Execute the agent with streaming response (not implemented for this agent)."""
+        raise NotImplementedError("Streaming is not implemented for HealthcareAgent.")
 
     async def get_attachments(self) -> list[dict]:
         """Get the attachments from the conversation history."""

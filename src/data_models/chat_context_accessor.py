@@ -8,7 +8,7 @@ from time import time
 
 from azure.core.exceptions import ResourceNotFoundError
 from azure.storage.blob.aio import BlobServiceClient
-from semantic_kernel.contents.chat_history import ChatHistory
+from agent_framework import ChatMessage, Role
 
 from data_models.chat_context import ChatContext
 
@@ -90,10 +90,22 @@ class ChatContextAccessor:
     @staticmethod
     def serialize(chat_ctx: ChatContext) -> str:
         """Serialize the chat context to a string."""
+        # Serialize chat history as a list of message dictionaries
+        serialized_history = []
+        for msg in chat_ctx.chat_history:
+            if isinstance(msg, ChatMessage):
+                serialized_history.append({
+                    "role": msg.role.value if hasattr(msg.role, 'value') else str(msg.role),
+                    "content": str(msg.content) if msg.content else ""
+                })
+            else:
+                # Handle any other message types
+                serialized_history.append({"content": str(msg)})
+        
         return json.dumps(
             {
                 "conversation_id": chat_ctx.conversation_id,
-                "chat_history": chat_ctx.chat_history.serialize(),
+                "chat_history": serialized_history,
                 "patient_id": chat_ctx.patient_id,
                 "patient_data": chat_ctx.patient_data,
                 "display_blob_urls": chat_ctx.display_blob_urls,
@@ -109,7 +121,23 @@ class ChatContextAccessor:
         """Deserialize the chat context from a string."""
         data = json.loads(data_str)
         ctx = ChatContext(data["conversation_id"])
-        ctx.chat_history = ChatHistory.restore_chat_history(data["chat_history"])
+        
+        # Deserialize chat history from message dictionaries
+        ctx.chat_history = []
+        for msg_data in data["chat_history"]:
+            if isinstance(msg_data, dict):
+                role_str = msg_data.get("role", "user")
+                # Map string role to Role enum
+                try:
+                    role = Role(role_str) if isinstance(role_str, str) else role_str
+                except ValueError:
+                    role = Role.USER  # Default to USER if invalid role
+                content = msg_data.get("content", "")
+                ctx.chat_history.append(ChatMessage(role=role, content=content))
+            else:
+                # Handle simple string messages
+                ctx.chat_history.append(ChatMessage(role=Role.USER, content=str(msg_data)))
+        
         ctx.patient_id = data["patient_id"]
         ctx.patient_data = data["patient_data"]
         ctx.display_blob_urls = data["display_blob_urls"]
